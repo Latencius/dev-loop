@@ -1,0 +1,32 @@
+{
+  "id": "cart-total",
+  "goal": "Charge for every item and add shipping once",
+  "outside": ["Browser display", "Payment processing"],
+  "nodes": [
+    {
+      "id": "price",
+      "label": "Line subtotal",
+      "kind": "unittest",
+      "inputs": ["price.py"],
+      "tests": ["tests/price"],
+      "hint": "Check how the subtotal uses the quantity."
+    },
+    {
+      "id": "shipping",
+      "label": "Shipping rates",
+      "kind": "unittest",
+      "inputs": ["shipping.py"],
+      "tests": ["tests/shipping"],
+      "hint": "Check the standard and express rates."
+    },
+    {
+      "id": "checkout",
+      "label": "Order total",
+      "kind": "unittest",
+      "needs": ["price", "shipping"],
+      "inputs": ["checkout.py"],
+      "tests": ["tests/checkout"],
+      "hint": "Check whether shipping is added once per order."
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Dev Loop"
+  short_description: "Reproduce bugs and rerun the checks affected by a fix"
+  default_prompt: "Use $dev-loop to reproduce this bug, fix it, and verify the affected checks."
