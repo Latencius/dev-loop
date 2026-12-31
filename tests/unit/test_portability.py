@@ -72,6 +72,51 @@ class Portability(unittest.TestCase):
                 self.assertEqual(subprocess.run(cmd, timeout=10).returncode, 2)
             self.assertEqual(subprocess.run(cmd, timeout=10).returncode, 0)
 
+    def test_missing_linux_filter_blocks_before_any_child_launch(self):
+        from unittest.mock import patch
+
+        from checks import execute
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "src"
+            root.mkdir()
+            with patch("checks.sys.platform", "linux"), patch(
+                "linux_box.C.CDLL", side_effect=OSError("libseccomp missing")
+            ), patch("host.subprocess.Popen") as launch:
+                result = execute(root, {"kind": "unittest", "tests": ["tests"]}, 1)
+            self.assertEqual(result["status"], "blocked")
+            self.assertIn("libseccomp", result["detail"])
+            launch.assert_not_called()
+
+    def test_reparse_points_are_treated_as_links_on_older_python_versions(self):
+        import stat
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from host import linked
+
+        path = Mock()
+        path.lstat.return_value = SimpleNamespace(
+            st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+        self.assertTrue(linked(path))
+
+    def test_lock_cannot_point_to_an_unrelated_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "state"
+            store.mkdir()
+            other = Path(tmp) / "other"
+            other.write_text("unchanged", encoding="utf-8")
+            try:
+                (store / ".lock").symlink_to(other)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Windows did not grant permission to create symlinks.")
+            with self.assertRaises(Invalid), devloop.locked(store):
+                self.fail("Acquired a lock through a link.")
+            self.assertEqual(other.read_text(encoding="utf-8"), "unchanged")
+
     def test_non_ascii_output_with_legacy_parent_encoding(self):
         import os
 

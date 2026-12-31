@@ -165,15 +165,30 @@ test("isolation",()=>{
         self.source("money.py", "def price(): return 101")
         self.source(
             "cases/test_price.py",
-            """import socket,unittest
+            """import socket,sys,unittest
 from money import price
 class Price(unittest.TestCase):
     def test_price(self):
         self.assertEqual(price(), 101)
-    def test_no_listen(self):
-        with socket.socket() as s:
-            with self.assertRaises(PermissionError):
-                s.bind(("127.0.0.1",0))
+    def test_network_isolation(self):
+        if sys.platform == "win32":
+            # Windows permits a local bind. Check the OS token here and an
+            # actual connection to a live host listener in the companion test.
+            import ctypes as c
+            get_info = c.windll.advapi32.GetTokenInformation
+            token = c.c_void_p(-4)  # GetCurrentProcessToken pseudo-handle
+            count = c.c_ulong()
+            value = c.c_ulong()
+            self.assertTrue(get_info(token, 29, c.byref(value), 4, c.byref(count)))
+            self.assertEqual(value.value, 1)  # TokenIsAppContainer
+            get_info(token, 30, None, 0, c.byref(count))
+            capabilities = c.create_string_buffer(count.value)
+            self.assertTrue(get_info(token, 30, capabilities, len(capabilities), c.byref(count)))
+            self.assertEqual(c.c_ulong.from_buffer(capabilities).value, 0)  # TokenCapabilities
+        else:
+            with socket.socket() as s:
+                with self.assertRaises(PermissionError):
+                    s.bind(("127.0.0.1",0))
 """,
         )
         self.spec["nodes"][0].update(kind="unittest", inputs=["money.py"], tests=["cases"])

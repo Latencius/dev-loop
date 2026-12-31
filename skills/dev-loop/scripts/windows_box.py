@@ -276,6 +276,33 @@ def launch(cmd, wd, env, log, timeout, sid):
             wait(pi.process, 5000)
 
 
+JEST_PATHS = r"""
+// Jest reads its paths through graceful-fs. Windows can deny native
+// canonicalization if an ancestor lies outside the AppContainer. Only
+// existing paths inside the link-free, read-only project have a known
+// canonical spelling. Leave Node's built-in fs and all other errors alone.
+const path = require('node:path');
+const fromJest = require('node:module').createRequire(process.argv[1]);
+const fs = fromJest('graceful-fs');
+const realpath = fs.realpathSync;
+const root = path.join(__dirname, 'project');
+const resolve = (...args) => realpath(...args);
+resolve.native = (file, options) => {
+  try {
+    return realpath.native(file, options);
+  } catch (error) {
+    if (error.code !== 'EPERM' || typeof file !== 'string' || options) throw error;
+    const full = path.resolve(file);
+    const rel = path.relative(root, full);
+    if (rel === '..' || rel.startsWith('..\\') || path.isAbsolute(rel)) throw error;
+    fs.statSync(full);
+    return full;
+  }
+};
+fs.realpathSync = resolve;
+"""
+
+
 def run(cmd, wd, env, log, timeout, scratch, root):
     system = os.environ["SystemRoot"]
     with tempfile.TemporaryDirectory(prefix="dl-") as temp, profile() as (sid, trustee):
@@ -289,6 +316,9 @@ def run(cmd, wd, env, log, timeout, scratch, root):
         if node:
             if cmd[1].endswith("jest.js"):
                 cmd[1] = str(project / Path(cmd[1]).relative_to(root))
+                adapter = stage / "jest-paths.cjs"
+                adapter.write_text(JEST_PATHS, encoding="utf-8")
+                cmd[1:1] = ["--require", str(adapter)]
             # No links exist in the staged tree. Node's default realpath
             # traversal would require read access all the way up to C:\.
             cmd[1:1] = ["--preserve-symlinks", "--preserve-symlinks-main"]
