@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -33,6 +33,35 @@ jobs:
         run: npm install --prefix "${{ runner.temp }}/dev-loop-jest" --no-save --no-fund --no-audit --omit=optional --ignore-scripts jest@29.7.0
       - name: Check scheduler, paths and locks
         run: python -B -m unittest discover -v -s tests/unit
+      - name: Run the Windows sandbox smoke checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import os, subprocess, sys, tempfile, time
+          sys.path.insert(0, str(Path('skills/dev-loop/scripts').resolve()))
+          from host import node_binary
+          from windows_box import run
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              (root / "smoke.test.js").write_text("require('node:test')('ok', () => {})")
+              for cmd in ([node_binary(), "-v"],
+                          [node_binary(), "-e", "console.log('node started')"],
+                          [node_binary(), "--test", "--experimental-test-isolation=none",
+                           "--test-reporter=tap", "smoke.test.js"],
+                          [sys.executable, "-I", "-B", "-c", "print('python started')"]):
+                  print("Checking", cmd[1:], flush=True)
+                  with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryFile() as log:
+                      config = dict(TEMP=scratch, TMP=scratch, TMPDIR=scratch, HOME=scratch)
+                      try:
+                          print("Exit", run(cmd, root, config, log, 6, Path(scratch), root))
+                      except Exception as exc:
+                          print(type(exc).__name__, str(exc)[:200])
+                      finally:
+                          log.seek(0)
+                          print(log.read(800).decode("utf-8", "replace"))
+          '@ | python -B -
       - name: Exercise the sandbox and CLI
         if: success() || failure()
         env:

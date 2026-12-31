@@ -81,7 +81,9 @@ def runner(root, node):
     if not binary:
         raise Invalid("Node.js was not found on PATH.")
     if node["kind"] == "node":
-        return [binary, "--test", "--test-reporter=tap", *node["tests"]]
+        # Keep Node test workers inside the AppContainer process.
+        flags = ["--experimental-test-isolation=none"] if sys.platform == "win32" else []
+        return [binary, "--test", *flags, "--test-reporter=tap", *node["tests"]]
     wd = local(root, node.get("cwd", "."), dot=True)
     for folder in [wd, root]:
         jest = folder / "node_modules/jest/bin/jest.js"
@@ -256,6 +258,9 @@ def execute(root, node, timeout, verbose=False):
             try:
                 code = launch(root, wd, cmd, env, scratch, log, timeout)
             except subprocess.TimeoutExpired:
+                if verbose:
+                    log.seek(0)
+                    print(log.read(3000).decode("utf-8", "replace"), file=sys.stderr)
                 return outcome("blocked", "Test timed out.")
             except SandboxError as exc:
                 return outcome("blocked", "Check the sandbox requirements: " + str(exc))
