@@ -29,11 +29,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y bubblewrap libseccomp2
+      - name: Prepare a disposable local Jest installation
+        run: npm install --prefix "${{ runner.temp }}/dev-loop-jest" --no-save --no-fund --no-audit --omit=optional --ignore-scripts jest@29.7.0
       - name: Check scheduler, paths and locks
         run: python -B -m unittest discover -v -s tests/unit
       - name: Exercise the sandbox and CLI
         if: success() || failure()
-        run: python -B tests/test_acceptance.py -v
+        env:
+          DEV_LOOP_JEST_MODULES: ${{ runner.temp }}/dev-loop-jest/node_modules
+        run: python -B tests/test_acceptance.py -vf
       - name: Run the repair and resume demo
-        if: success() || failure()
         run: python -B examples/demo.py

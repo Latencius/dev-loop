@@ -71,7 +71,7 @@ def utf8_streams():
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
-def run_posix(args, cwd, env, log, timeout, pass_fds=()):
+def run_posix(args, cwd, env, log, timeout, pass_fds=(), confine=None):
     proc = subprocess.Popen(
         args,
         cwd=cwd,
@@ -80,6 +80,7 @@ def run_posix(args, cwd, env, log, timeout, pass_fds=()):
         stdout=log,
         stderr=subprocess.STDOUT,
         pass_fds=pass_fds,
+        preexec_fn=confine,
         start_new_session=True,
     )
     try:

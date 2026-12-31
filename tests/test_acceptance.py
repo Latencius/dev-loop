@@ -34,6 +34,7 @@ class LocalChecks(unittest.TestCase):
                 }
             ],
         }
+        self.spec["timeout"] = 15
         self.plan = self.scratch / "input.json"
         self.source("calc.js", "module.exports = 100")
         self.source(
@@ -59,6 +60,7 @@ class LocalChecks(unittest.TestCase):
             "--store",
             str(self.store),
             "--json",
+            "--verbose",
         ]
         if action != "list":
             command.extend(["--plan", str(self.plan)] if custom else ["--profile", "trial"])
@@ -99,7 +101,9 @@ test('fourth',()=>a.equal(0,9));
         )
         view = self.invoke(expected=1)
         self.assertEqual(view["nodes"][0]["failures"], [2, 4])
-        self.assertNotIn("AssertionError", (Path(view["directory"]) / "last.json").read_text(encoding="utf-8"))
+        self.assertNotIn(
+            "AssertionError", (Path(view["directory"]) / "last.json").read_text(encoding="utf-8")
+        )
 
     def test_skip_is_not_pass(self):
         self.source("calc.test.js", 'require("node:test").skip("later",()=>{})')
@@ -174,6 +178,66 @@ class Price(unittest.TestCase):
         )
         self.spec["nodes"][0].update(kind="unittest", inputs=["money.py"], tests=["cases"])
         self.assertEqual(self.invoke()["passed"], 2)
+
+    def test_nested_cwd_and_unicode_report(self):
+        self.source("日本語 app/src/value.js", "module.exports = 2")
+        self.source(
+            "日本語 app/tests/価格.test.js",
+            'require("node:test")("合計", () => require("node:assert").equal(require("../src/value"), 2));',
+        )
+        self.spec["goal"] = "価格の合計"
+        self.spec["nodes"][0].update(
+            cwd="日本語 app", inputs=["日本語 app/src"], tests=["tests/価格.test.js"]
+        )
+        result = self.invoke()
+        self.assertEqual(result["nodes"][0]["tests"], ["日本語 app/tests/価格.test.js"])
+        report = Path(result["directory"]) / "report.md"
+        self.assertIn(self.spec["goal"], report.read_text(encoding="utf-8"))
+        self.assertEqual(self.invoke(custom=False)["reused"], ["calc"])
+
+    def test_cannot_contact_host_or_overwrite_a_file(self):
+        import socket
+
+        self.spec["nodes"][0].update(kind="unittest", inputs=["calc.js"], tests=["cases"])
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            self.source(
+                "cases/test_sandbox.py",
+                f"""import os, pathlib, socket, tempfile, unittest
+
+class Sandbox(unittest.TestCase):
+    def test_access(self):
+        self.assertNotIn("DUMMY_PRIVATE_ENV", os.environ)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", {listener.getsockname()[1]}), timeout=2).close()
+        with self.assertRaises(OSError):
+            pathlib.Path("calc.js").write_text("forbidden")
+        scratch = pathlib.Path(tempfile.gettempdir())
+        self.assertEqual(scratch.resolve(), pathlib.Path(os.environ["HOME"]).resolve())
+        (scratch / "probe").write_bytes(b"ok")
+""",
+            )
+            self.assertEqual(self.invoke()["passed"], 1)
+        self.assertEqual(
+            (self.root / "calc.js").read_text(encoding="utf-8"), "module.exports = 100"
+        )
+
+    def test_jest_local_runner(self):
+        import shutil
+
+        modules = os.environ.get("DEV_LOOP_JEST_MODULES")
+        if not modules:
+            self.skipTest("Set DEV_LOOP_JEST_MODULES to a local node_modules directory with Jest.")
+        shutil.copytree(modules, self.root / "node_modules", symlinks=True)
+        self.source("package.json", '{"name":"trial","private":true}')
+        self.source("app/calc.test.js", 'test("合計", () => expect(require("../calc")).toBe(200));')
+        self.spec["nodes"][0].update(kind="jest", cwd="app", required=["合計"])
+        first = self.invoke(expected=1)
+        self.assertEqual(first["nodes"][0]["failures"], [1])
+        self.source("calc.js", "module.exports = 200")
+        repaired = self.invoke()
+        self.assertEqual((repaired["recoveries"], repaired["passed"]), (["calc"], 1))
 
     def test_plain_metadata_does_not_trigger_test_rewrite(self):
         self.invoke(expected=1)

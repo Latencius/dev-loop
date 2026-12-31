@@ -220,7 +220,7 @@ def launch(root, wd, cmd, env, scratch, log, timeout):
     if sys.platform == "linux":
         from linux_box import run
 
-        return run(cmd, wd, env, log, timeout, scratch)
+        return run(cmd, wd, env, log, timeout, scratch, root)
     if sys.platform == "win32":
         from windows_box import run
 
