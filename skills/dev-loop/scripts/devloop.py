@@ -14,7 +14,7 @@ import time
 # Keep the installed skill read-only, even when invoked without python -B.
 sys.dont_write_bytecode = True
 from host import exclusive, linked, utf8_streams  # noqa: E402
-from checks import Invalid, execute, outcome  # noqa: E402
+from checks import Invalid, execute, outcome, session  # noqa: E402
 from graph import ID, build_check, key, load, snapshot, validate  # noqa: E402
 
 EXIT = {"passed": 0, "failed": 1, "blocked": 2, "exhausted": 3, "pending": 1}
@@ -314,6 +314,7 @@ def available(store, root):
 
 
 def main():
+    utf8_streams()
     p = argparse.ArgumentParser(
         description="Run or resume local tests using their declared dependencies."
     )
@@ -401,8 +402,8 @@ def main():
         verbose=args.verbose,
     )
     if args.action == "run":
-        with locked(directory):
-            view = evaluate(root, spec, directory, **kw)
+        with locked(directory), session(root) as executor:
+            view = evaluate(root, spec, directory, executor=executor, **kw)
             if view["status"] == "passed" and args.plan:
                 write(
                     directory / "verified.json",
@@ -423,7 +424,6 @@ def main():
 
 
 if __name__ == "__main__":
-    utf8_streams()
     try:
         sys.exit(main())
     except (Invalid, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:

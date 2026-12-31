@@ -183,6 +183,11 @@ def run(cmd, wd, env, log, timeout, scratch, root):
         lib.seccomp_syscall_resolve_name(b"landlock_" + name)
         for name in (b"create_ruleset", b"add_rule", b"restrict_self")
     ]
-    if min(numbers) >= 0 and syscall(numbers[0], None, 0, 1) >= 3:
+    # Older libseccomp builds may know Landlock but lack fchmodat2.
+    # Prefer a read-only mount namespace to an incomplete metadata filter.
+    metadata_known = all(
+        lib.seccomp_syscall_resolve_name(name.encode()) != -1 for name in METADATA.split()
+    )
+    if metadata_known and min(numbers) >= 0 and syscall(numbers[0], None, 0, 1) >= 3:
         return run_landlock(lib, syscall, numbers, cmd, root, wd, env, log, timeout, scratch)
     return run_bwrap(lib, cmd, wd, env, log, timeout, scratch)

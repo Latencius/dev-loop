@@ -17,7 +17,7 @@ import tempfile
 import time
 import uuid
 
-from host import SandboxError, linked
+from host import SandboxError, copy_tree
 
 # Win32 declarations. Load system DLLs only, including when run from a project.
 kernel = C.WinDLL("kernel32", use_last_error=True, winmode=0x800)
@@ -151,22 +151,8 @@ def grant(folder, trustee, writable=False):
             raise SandboxError("AppContainer temp permissions (icacls " + rule[0] + ")")
 
 
-def copy_tree(source, dest, skip=()):
-    """Materialize regular files only. No hard links or ACL inheritance from the input."""
-
-    def ignore(folder, names):
-        omit = {n for n in names if n.lower() in skip or n.lower() == "__pycache__"}
-        for n in set(names) - omit:
-            if linked(Path(folder) / n):
-                raise SandboxError("Windows staging requires a tree without links or junctions")
-        return omit
-
-    shutil.copytree(source, dest, ignore=ignore, copy_function=shutil.copyfile)
-
-
 def runtime(cmd, folder):
     """User-local runtimes often lack AppContainer read access. Copy the selected runtime."""
-    folder.mkdir()
     if cmd[0] == sys.executable:
         base = Path(sys.base_prefix)
         python = Path(getattr(sys, "_base_executable", sys.executable))
@@ -303,31 +289,60 @@ fs.realpathSync = resolve;
 """
 
 
-def run(cmd, wd, env, log, timeout, scratch, root):
-    system = os.environ["SystemRoot"]
+@contextmanager
+def snapshot(root):
     with tempfile.TemporaryDirectory(prefix="dl-") as temp, profile() as (sid, trustee):
         stage = Path(temp).resolve()
+        if stage == root or root in stage.parents:
+            raise SandboxError("Set TEMP outside the project")
         grant(stage, trustee)
+        copy_tree(
+            root,
+            stage / "project",
+            {".git", ".hg", ".svn", ".venv", ".pytest_cache"},
+            workspaces=True,
+        )
+        (stage / "jest-paths.cjs").write_text(JEST_PATHS, encoding="utf-8")
+        yield stage, sid, trustee
+
+
+class Workspace:
+    """Share only read-only copies within one run. Each child gets a fresh job and scratch."""
+
+    def __init__(self, root, cleanup):
+        self.root = root
+        self.cleanup = cleanup
+        self.staged = None
+        self.binaries = {}
+
+    def run(self, cmd, wd, env, log, timeout, scratch):
+        # No copy, ACL modification or profile creation for cached or blocked nodes.
+        if self.staged is None:
+            self.staged = self.cleanup.enter_context(snapshot(self.root))
+        stage, sid, trustee = self.staged
         grant(scratch, trustee, writable=True)
         project = stage / "project"
-        copy_tree(root, project, {".git", ".hg", ".svn", ".venv", ".pytest_cache"})
-        node = cmd[0] != sys.executable
-        cmd[0] = runtime(cmd, stage / "bin")
-        if node:
+        binary = cmd[0]
+        if binary not in self.binaries:
+            folder = Path(tempfile.mkdtemp(prefix="bin-", dir=stage))
+            self.binaries[binary] = runtime(cmd, folder)
+        cmd[0] = self.binaries[binary]
+        if binary != sys.executable:
             if cmd[1].endswith("jest.js"):
-                cmd[1] = str(project / Path(cmd[1]).relative_to(root))
-                adapter = stage / "jest-paths.cjs"
-                adapter.write_text(JEST_PATHS, encoding="utf-8")
-                cmd[1:1] = ["--require", str(adapter)]
+                cmd[1] = str(project / Path(cmd[1]).relative_to(self.root))
+                cmd[1:1] = ["--require", str(stage / "jest-paths.cjs")]
             # No links exist in the staged tree. Node's default realpath
             # traversal would require read access all the way up to C:\.
             cmd[1:1] = ["--preserve-symlinks", "--preserve-symlinks-main"]
+        system = os.environ["SystemRoot"]
         env.update(
             SystemRoot=system,
             WINDIR=system,
             USERPROFILE=str(scratch),
             APPDATA=str(scratch),
             LOCALAPPDATA=str(scratch),
-            PATH=os.pathsep.join([str(stage / "bin"), str(Path(system) / "System32"), system]),
+            PATH=os.pathsep.join(
+                [str(Path(cmd[0]).parent), str(Path(system) / "System32"), system]
+            ),
         )
-        return launch(cmd, project / wd.relative_to(root), env, log, timeout, sid)
+        return launch(cmd, project / wd.relative_to(self.root), env, log, timeout, sid)

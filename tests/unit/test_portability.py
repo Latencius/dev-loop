@@ -80,9 +80,11 @@ class Portability(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve() / "src"
             root.mkdir()
-            with patch("checks.sys.platform", "linux"), patch(
-                "linux_box.C.CDLL", side_effect=OSError("libseccomp missing")
-            ), patch("host.subprocess.Popen") as launch:
+            with (
+                patch("checks.sys.platform", "linux"),
+                patch("linux_box.C.CDLL", side_effect=OSError("libseccomp missing")),
+                patch("host.subprocess.Popen") as launch,
+            ):
                 result = execute(root, {"kind": "unittest", "tests": ["tests"]}, 1)
             self.assertEqual(result["status"], "blocked")
             self.assertIn("libseccomp", result["detail"])
@@ -116,6 +118,29 @@ class Portability(unittest.TestCase):
             with self.assertRaises(Invalid), devloop.locked(store):
                 self.fail("Acquired a lock through a link.")
             self.assertEqual(other.read_text(encoding="utf-8"), "unchanged")
+
+    def test_windows_staging_rejects_external_workspaces(self):
+        from host import SandboxError, copy_tree
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            external = base / "external"
+            external.mkdir()
+            (external / "package.json").write_text("{}", encoding="utf-8")
+            alias = base / "src/node_modules/other"
+            alias.parent.mkdir(parents=True)
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["cmd.exe", "/d", "/c", "mklink", "/J", alias, external],
+                    check=True,
+                    capture_output=True,
+                )
+            else:
+                alias.symlink_to(external, target_is_directory=True)
+            with self.assertRaises(SandboxError):
+                copy_tree(base / "src", base / "copy", workspaces=True)
+            self.assertFalse((base / "copy/node_modules/other/package.json").exists())
+            self.assertTrue(alias.samefile(external))
 
     def test_non_ascii_output_with_legacy_parent_encoding(self):
         import os

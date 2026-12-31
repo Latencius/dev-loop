@@ -1,5 +1,7 @@
 """Test adapters. No shell, arbitrary command, deployment or install step."""
 
+from contextlib import contextmanager, ExitStack
+from functools import partial
 import hashlib
 import json
 import os
@@ -8,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from host import SandboxError, linked, node_binary, run_posix
 
@@ -195,7 +198,22 @@ def parse_text(kind, output, code, tests=()):
     return outcome("passed", "All tests passed.", good)
 
 
-def launch(root, wd, cmd, env, scratch, log, timeout):
+@contextmanager
+def session(root):
+    """Scope disposable Windows copies to one CLI run, including on interruption."""
+    if sys.platform != "win32":
+        yield execute
+        return
+    from windows_box import Workspace
+
+    try:
+        with ExitStack() as cleanup:
+            yield partial(execute, windows=Workspace(root, cleanup))
+    except SandboxError as exc:
+        raise Invalid(str(exc)) from exc
+
+
+def launch(root, wd, cmd, env, scratch, log, timeout, windows):
     if sys.platform == "darwin":
         if not BOX.is_file():
             raise SandboxError("macOS sandbox-exec")
@@ -224,13 +242,38 @@ def launch(root, wd, cmd, env, scratch, log, timeout):
 
         return run(cmd, wd, env, log, timeout, scratch, root)
     if sys.platform == "win32":
-        from windows_box import run
-
-        return run(cmd, wd, env, log, timeout, scratch, root)
+        return windows.run(cmd, wd, env, log, timeout, scratch)
     raise SandboxError("macOS / Linux / Windows")
 
 
-def execute(root, node, timeout, verbose=False):
+def separate_files(root, node, timeout, verbose, windows):
+    # Node's own per-file workers need pipes unavailable in an AppContainer.
+    # Launch one job per file and retain the overall time and test counts.
+    end = time.monotonic() + timeout
+    rows, failures = [], []
+    offset = 0
+    for name in sorted(node["tests"]):
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return outcome("blocked", "Test timed out.")
+        one = dict(node, tests=[name])
+        row = execute(root, one, remaining, verbose, windows=windows)
+        if row["status"] == "blocked":
+            return row
+        failures.extend(offset + n for n in row["failures"])
+        offset += row["passed"] + row["failed"] + row["skipped"]
+        rows.append(row)
+    verdict = next((r for r in rows if r["status"] == "failed"), rows[0])
+    counts = [sum(r[field] for r in rows) for field in ("passed", "failed", "skipped")]
+    return outcome(verdict["status"], verdict["detail"], *counts, failures)
+
+
+def execute(root, node, timeout, verbose=False, *, windows=None):
+    if sys.platform == "win32" and windows is None:
+        with session(root) as scoped:
+            return scoped(root, node, timeout, verbose)
+    if windows and node["kind"] == "node" and len(node["tests"]) > 1:
+        return separate_files(root, node, timeout, verbose, windows)
     cmd = runner(root, node)
     wd = local(root, node.get("cwd", "."), dot=True)
     with tempfile.TemporaryDirectory(prefix="dev-loop-") as temp:
@@ -256,7 +299,7 @@ def execute(root, node, timeout, verbose=False):
         )
         with tempfile.TemporaryFile() as log:
             try:
-                code = launch(root, wd, cmd, env, scratch, log, timeout)
+                code = launch(root, wd, cmd, env, scratch, log, timeout, windows)
             except subprocess.TimeoutExpired:
                 if verbose:
                     log.seek(0)

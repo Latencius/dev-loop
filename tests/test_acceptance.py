@@ -238,6 +238,72 @@ class Sandbox(unittest.TestCase):
             (self.root / "calc.js").read_text(encoding="utf-8"), "module.exports = 100"
         )
 
+    def test_node_files_have_independent_globals_and_combined_results(self):
+        self.source(
+            "calc.test.js",
+            'const test = require("node:test"), a = require("node:assert/strict");'
+            'test("first", () => { a.equal(globalThis.sharedProbe, undefined); '
+            "globalThis.sharedProbe = true; });",
+        )
+        self.source(
+            "other.test.mjs",
+            'import test from "node:test"; import a from "node:assert/strict"; '
+            'import amount from "./calc.js"; '
+            'test("second", () => { a.equal(globalThis.sharedProbe, undefined); '
+            "globalThis.sharedProbe = true; a.equal(amount, 200); });",
+        )
+        self.spec["nodes"][0]["tests"].append("other.test.mjs")
+        first = self.invoke(expected=1)
+        self.assertEqual(first["nodes"][0]["failures"], [2])
+        self.source("calc.js", "module.exports = 200")
+        self.assertEqual(self.invoke()["passed"], 2)
+        self.source("other.test.mjs", "// empty")
+        self.assertEqual(self.invoke(expected=2)["status"], "blocked")
+
+    def test_local_workspace_package_is_readable(self):
+        self.source("packages/math/package.json", '{"name":"@demo/math","main":"index.js"}')
+        self.source("packages/math/index.js", "module.exports = 250")
+        self.source(
+            "calc.test.js",
+            'require("node:test")("workspace", () => '
+            'require("node:assert").equal(require("@demo/math"), 250));',
+        )
+        self.spec["nodes"][0]["inputs"].append("packages/math")
+        package = self.root / "packages/math"
+        alias = self.root / "node_modules/@demo/math"
+        alias.parent.mkdir(parents=True)
+        if os.name == "nt":
+            subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", alias, package],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            alias.symlink_to(package, target_is_directory=True)
+        self.assertEqual(self.invoke()["passed"], 1)
+        self.assertTrue(alias.samefile(package))
+
+    def test_mixed_python_and_node_checks_have_fresh_scratch(self):
+        self.source(
+            "calc.test.js",
+            'require("node:test")("first", () => '
+            'require("node:fs").writeFileSync(process.env.TMPDIR+"/private", "one"));',
+        )
+        self.source(
+            "cases/test_scratch.py",
+            "import os, pathlib, unittest\n"
+            "class Scratch(unittest.TestCase):\n"
+            "    def test_fresh(self):\n"
+            "        self.assertFalse((pathlib.Path(os.environ['TMPDIR']) / 'private').exists())\n",
+        )
+        self.spec["nodes"].append(
+            dict(
+                self.spec["nodes"][0], id="python", kind="unittest", tests=["cases"], needs=["calc"]
+            )
+        )
+        self.assertEqual(self.invoke()["passed"], 2)
+        self.assertEqual(self.invoke(custom=False)["reused"], ["calc", "python"])
+
     def test_jest_local_runner(self):
         import shutil
 

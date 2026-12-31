@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
@@ -60,8 +61,6 @@ def node_binary():
             if path.is_absolute() and path.is_file():
                 return str(path)
         return None
-    import shutil
-
     return shutil.which("node")
 
 
@@ -96,3 +95,42 @@ def run_posix(args, cwd, env, log, timeout, pass_fds=(), confine=None):
 
 class SandboxError(RuntimeError):
     """A required OS isolation primitive is unavailable."""
+
+
+def copy_tree(source, dest, skip=(), workspaces=False):
+    """Create a link-free copy. Only local npm workspace aliases can be materialized."""
+    aliases = []
+
+    def ignore(folder, names):
+        omit = {n for n in names if n.lower() in skip or n.lower() == "__pycache__"}
+        for n in set(names) - omit:
+            entry = Path(folder) / n
+            if not linked(entry):
+                continue
+            rel = entry.relative_to(source)
+            parts = rel.parts
+            if (
+                workspaces
+                and parts[0].lower() == "node_modules"
+                and (len(parts) == 2 or (len(parts) == 3 and parts[1].startswith("@")))
+            ):
+                try:
+                    target = entry.resolve(strict=True).relative_to(source)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    raise SandboxError("Windows workspace link outside the project") from exc
+                if target.parts and not any(
+                    part.startswith(".") or part.lower() == "node_modules" for part in target.parts
+                ):
+                    aliases.append((target, rel))
+                    omit.add(n)
+                    continue
+            raise SandboxError("Windows staging found an unsupported link or junction")
+        return omit
+
+    shutil.copytree(source, dest, ignore=ignore, copy_function=shutil.copyfile)
+    for target, alias in aliases:
+        # Only copy from the inspected, link-free snapshot. Never follow the
+        # original junction or duplicate another node_modules workspace link.
+        if not (dest / target / "package.json").is_file():
+            raise SandboxError("Windows workspace link must point to a local package")
+        shutil.copytree(dest / target, dest / alias, copy_function=shutil.copyfile)
