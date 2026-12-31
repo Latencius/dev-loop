@@ -34,6 +34,8 @@ python3 "$LOOP" lessons --root "$ROOT" --profile cart-subtotal
 
 A fully passing run saves the plan as a profile for that project path. To try an edited plan, use `--plan` again. A saved `--profile` refers to the last version that passed. Check the current results before relying on earlier reports.
 
+Use UTF-8 JSON, with or without a byte order mark. Use `/` in relative paths on every OS. Keep drive letters, UNC paths, device names, `..` and Windows alternate data streams out of plan entries. CLI arguments such as `--root`, `--plan` and `--store` accept native paths. In PowerShell replace `python3` with `py -3`.
+
 ## Adding dependencies
 
 Each node needs an `id`, `label`, `kind`, `inputs`, `tests`, and a `hint` that points to the likely place to investigate. Node and plan IDs start with a lowercase letter and use up to 48 lowercase letters, digits, and hyphens. Give a different goal its own plan ID.
@@ -61,4 +63,15 @@ The `run` command returns 0 for a pass, 1 for failed tests, 2 for a blocked chec
 
 The default directory is `${CODEX_HOME:-$HOME/.codex}/dev-loop/v1/<plan-id>-<project-hash>/`. Use the same `--store` with all commands if overriding it. State includes `report.md`, `last.json`, `state.json` with up to 60 run summaries and 12 recoveries per node, and `verified.json` after a successful plan. Stored plans and reports contain labels, paths, and hints. Keep secrets out of those fields. Raw test output is excluded from the saved records. `--verbose` can print up to 3,000 characters from a failing process to stderr.
 
-Run trusted projects only. The runner accepts fixed test adapters and does not install dependencies. Test code can still read local files. On macOS, `sandbox-exec` restricts test subprocesses to a temporary writable directory and denies network access. They run with a reduced environment, a temporary home, and `TZ=UTC`. Use the project's normal verification separately for tests that require other capabilities.
+## Platform details
+
+Run trusted projects only. The runner accepts fixed test adapters and never installs dependencies or runs tests without isolation. Tests receive a temporary home, a reduced environment and `TZ=UTC`. Some Windows libraries use the system time zone regardless of this variable. Tests may read local files. Use the project's normal authorized verification separately for checks that need more access.
+
+- **Windows** uses a temporary [AppContainer](https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation) without network capabilities and a Job Object for process cleanup. Use a local NTFS project and temporary folder. Allow space for a read-only copy of the checkout, installed dependencies and the selected runtime. Temporary ACLs apply only to disposable files. Use a standard CPython installation and native Node.js 24 (`node.exe`). If AppContainer or `icacls.exe` is restricted by policy, run the Linux instructions inside a configured WSL2 distribution with that distribution's Python, Node.js and dependencies.
+  - One CLI run shares its read-only copies across checks. Each test process gets a fresh writable temporary directory. The copy excludes VCS metadata, `.venv`, `.pytest_cache` and `__pycache__`. For a virtual environment, start the runner with its Python interpreter.
+  - Top-level npm workspace links to packages inside the project are copied as ordinary directories. Other symlinks and junctions in the copied tree block the run, as do external package links. Use a local checkout and dependencies that meet these constraints.
+  - The built-in Node.js adapter starts a separate process for each file under the same timeout. Jest runs in band. For Jest, a preload handles Windows access errors when `graceful-fs` resolves paths inside the read-only copy.
+- **Linux** uses [Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 3+ with seccomp, or [Bubblewrap](https://github.com/containers/bubblewrap) with seccomp on systems without that ABI. Install a recent `libseccomp.so.2`. If Bubblewrap is needed, its `bwrap` executable must be in `/usr/bin`, `/bin` or `/usr/local/bin` and the host must permit unprivileged namespaces. Some containers and CI hosts disable them. Do not disable host protections to run a check.
+- **macOS** uses `/usr/bin/sandbox-exec` to restrict networking and writes to the project. It allows scratch files and denies reads of common credential paths.
+
+After repairing a blocked environment, use `--retry ID` for that node. A failed sandbox launch never starts an unrestricted test process.

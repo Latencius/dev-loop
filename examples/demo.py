@@ -32,7 +32,7 @@ def main():
                     "--json",
                     *selector,
                 ],
-                text=True,
+                encoding="utf-8",
                 stdout=subprocess.PIPE,
             )
             if result.returncode != expected:
@@ -45,12 +45,12 @@ def main():
             return report
 
         price = root / "price.py"
-        fixed = price.read_text()
-        price.write_text(fixed.replace("unit_cents * quantity", "unit_cents"))
+        fixed = price.read_text(encoding="utf-8")
+        price.write_text(fixed.replace("unit_cents * quantity", "unit_cents"), encoding="utf-8")
         print(f"{'Run':<15}{'Price':<12}{'Shipping':<12}Checkout")
         run("Bug", 1, ["price", "shipping"], [])
         # In a real task Codex would edit the implementation here.
-        price.write_text(fixed)
+        price.write_text(fixed, encoding="utf-8")
         repaired = run("Fix", 0, ["price", "checkout"], ["shipping"])
         if repaired["recoveries"] != ["price"] or repaired["passed"] != 4:
             raise SystemExit("Expected a recovery with all four tests passing.")

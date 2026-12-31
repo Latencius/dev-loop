@@ -127,7 +127,7 @@ class Graph(unittest.TestCase):
         self.assertEqual(self.check(reviewed=["a"])["recoveries"], [])
 
     def test_no_execution_without_sandbox(self):
-        with patch("checks.MAC", False), patch("checks.subprocess.Popen") as launch:
+        with patch("checks.sys.platform", "unsupported"), patch("checks.subprocess.Popen") as launch:
             result = execute(self.root, step("a"), 1)
             self.assertEqual(result["status"], "blocked")
             launch.assert_not_called()
@@ -242,10 +242,25 @@ class Graph(unittest.TestCase):
             validate(dict(self.spec, id=True))
 
     def test_unreadable_symlink_cannot_escape(self):
-        external = self.folder / "private.js"
-        external.write_text("not for this project")
-        (self.root / "a.js").unlink()
-        (self.root / "a.js").symlink_to(external)
+        external = self.folder / "outside"
+        external.mkdir()
+        (external / "private.js").write_text("not for this project")
+        if sys.platform == "win32":
+            # NTFS junctions exercise an escaping path without Developer Mode
+            # or the privilege needed to create arbitrary file symlinks.
+            import subprocess
+
+            subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", "alias", external],
+                cwd=self.root,
+                check=True,
+                capture_output=True,
+            )
+            self.assertTrue((self.root / "alias/private.js").samefile(external / "private.js"))
+            self.spec["nodes"][1]["inputs"] = ["alias/private.js"]
+        else:
+            (self.root / "a.js").unlink()
+            (self.root / "a.js").symlink_to(external / "private.js")
         v = self.check()
         self.assertEqual(v["status"], "blocked")
         self.assertNotIn("not for this project", json.dumps(v))
@@ -279,7 +294,7 @@ class Graph(unittest.TestCase):
         self.edit("a.js", "sample_unique_secret")
         self.check()
         for f in self.store.iterdir():
-            self.assertNotIn("sample_unique_secret", f.read_text())
+            self.assertNotIn("sample_unique_secret", f.read_text(encoding="utf-8"))
 
 
 class Results(unittest.TestCase):
