@@ -324,7 +324,10 @@ class Workspace:
         project = stage / "project"
         binary = cmd[0]
         if binary not in self.binaries:
-            folder = Path(tempfile.mkdtemp(prefix="bin-", dir=stage))
+            # mkdtemp uses mode 0700, which can remove the inherited AppContainer
+            # permission on Windows. Keep the stage's RX grant for Python DLLs.
+            folder = stage / ("bin-" + uuid.uuid4().hex[:8])
+            folder.mkdir()
             self.binaries[binary] = runtime(cmd, folder)
         cmd[0] = self.binaries[binary]
         if binary != sys.executable:
