@@ -242,10 +242,25 @@ class Graph(unittest.TestCase):
             validate(dict(self.spec, id=True))
 
     def test_unreadable_symlink_cannot_escape(self):
-        external = self.folder / "private.js"
-        external.write_text("not for this project")
-        (self.root / "a.js").unlink()
-        (self.root / "a.js").symlink_to(external)
+        external = self.folder / "outside"
+        external.mkdir()
+        (external / "private.js").write_text("not for this project")
+        if sys.platform == "win32":
+            # NTFS junctions exercise an escaping path without Developer Mode
+            # or the privilege needed to create arbitrary file symlinks.
+            import subprocess
+
+            subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", "alias", external],
+                cwd=self.root,
+                check=True,
+                capture_output=True,
+            )
+            self.assertTrue((self.root / "alias/private.js").samefile(external / "private.js"))
+            self.spec["nodes"][1]["inputs"] = ["alias/private.js"]
+        else:
+            (self.root / "a.js").unlink()
+            (self.root / "a.js").symlink_to(external / "private.js")
         v = self.check()
         self.assertEqual(v["status"], "blocked")
         self.assertNotIn("not for this project", json.dumps(v))

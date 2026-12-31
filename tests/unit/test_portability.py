@@ -107,14 +107,26 @@ class Portability(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Path(tmp) / "state"
             store.mkdir()
+            if sys.platform == "win32":
+                # A junction can redirect the lock even for a standard Windows user.
+                alias = Path(tmp) / "alias"
+                subprocess.run(
+                    ["cmd.exe", "/d", "/c", "mklink", "/J", alias, store],
+                    check=True,
+                    capture_output=True,
+                )
+                with self.assertRaises(Invalid), devloop.locked(alias):
+                    self.fail("Acquired a lock through a junction.")
+                self.assertFalse((store / ".lock").exists())
             other = Path(tmp) / "other"
             other.write_text("unchanged", encoding="utf-8")
             try:
                 (store / ".lock").symlink_to(other)
             except OSError as exc:
-                if getattr(exc, "winerror", None) != 1314:
-                    raise
-                self.skipTest("Windows did not grant permission to create symlinks.")
+                if sys.platform == "win32" and getattr(exc, "winerror", None) == 1314:
+                    # The real junction check above already exercised redirection.
+                    return
+                raise
             with self.assertRaises(Invalid), devloop.locked(store):
                 self.fail("Acquired a lock through a link.")
             self.assertEqual(other.read_text(encoding="utf-8"), "unchanged")
