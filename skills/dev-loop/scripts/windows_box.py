@@ -284,9 +284,14 @@ def run(cmd, wd, env, log, timeout, scratch, root):
         grant(scratch, trustee, writable=True)
         project = stage / "project"
         copy_tree(root, project, {".git", ".hg", ".svn", ".venv", ".pytest_cache"})
+        node = cmd[0] != sys.executable
         cmd[0] = runtime(cmd, stage / "bin")
-        if cmd[1].endswith("jest.js"):
-            cmd[1] = str(project / Path(cmd[1]).relative_to(root))
+        if node:
+            if cmd[1].endswith("jest.js"):
+                cmd[1] = str(project / Path(cmd[1]).relative_to(root))
+            # No links exist in the staged tree. Node's default realpath
+            # traversal would require read access all the way up to C:\.
+            cmd[1:1] = ["--preserve-symlinks", "--preserve-symlinks-main"]
         env.update(
             SystemRoot=system,
             WINDIR=system,

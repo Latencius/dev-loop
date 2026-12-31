@@ -80,10 +80,10 @@ def runner(root, node):
     binary = node_binary()
     if not binary:
         raise Invalid("Node.js was not found on PATH.")
+    # AppContainer runs Node tests without a separate worker process.
     if node["kind"] == "node":
-        # Keep Node test workers inside the AppContainer process.
-        flags = ["--experimental-test-isolation=none"] if sys.platform == "win32" else []
-        return [binary, "--test", *flags, "--test-reporter=tap", *node["tests"]]
+        isolation = ["--experimental-test-isolation=none"] if sys.platform == "win32" else []
+        return [binary, "--test", *isolation, "--test-reporter=tap", *node["tests"]]
     wd = local(root, node.get("cwd", "."), dot=True)
     for folder in [wd, root]:
         jest = folder / "node_modules/jest/bin/jest.js"
