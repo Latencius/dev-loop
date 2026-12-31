@@ -4,7 +4,6 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import time
 
 # Keep the installed skill read-only, even when invoked without python -B.
 sys.dont_write_bytecode = True
+from host import exclusive, linked, utf8_streams  # noqa: E402
 from checks import Invalid, execute, outcome  # noqa: E402
 from graph import ID, build_check, key, load, snapshot, validate  # noqa: E402
 
@@ -39,15 +39,14 @@ def write(path, body):
 @contextmanager
 def locked(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if directory.is_symlink():
-        raise Invalid("The state directory cannot be a symlink.")
-    fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "r+") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as e:
-            raise Invalid("This project and plan already have a run in progress.") from e
-        yield
+    lock = directory / ".lock"
+    if linked(directory) or linked(lock):
+        raise Invalid("The state directory and lock must not be links.")
+    try:
+        with exclusive(lock):
+            yield
+    except BlockingIOError as exc:
+        raise Invalid("This project and plan already have a run in progress.") from exc
 
 
 def describe(view):
@@ -123,6 +122,8 @@ def evaluate(
     expected = plan.get("expected", expected)
     block = build_check(expected, observed)
     statefile = directory / "state.json"
+    if linked(directory) or linked(statefile):
+        raise Invalid("The state directory and lock must not be links.")
     ident = key([str(root), plan["id"]])
     state = (
         load(statefile)
@@ -243,7 +244,7 @@ def evaluate(
             id=i,
             label=node["label"],
             needs=node.get("needs", []),
-            tests=[str(Path(node.get("cwd", ".")) / x) for x in node["tests"]],
+            tests=[(Path(node.get("cwd", ".")) / x).as_posix() for x in node["tests"]],
         )
         row["next"] = next_action
         row["prior_recoveries"] = sum(
@@ -302,7 +303,7 @@ def available(store, root):
         suffix = "-" + key(str(root))[:12]
         for p in sorted(store.glob("*" + suffix + "/verified.json")):
             name = p.parent.name[: -len(suffix)]
-            if name in result or not ID.fullmatch(name) or p.is_symlink() or p.parent.is_symlink():
+            if name in result or not ID.fullmatch(name) or linked(p) or linked(p.parent):
                 continue
             spec = load(p)
             validate(spec)
@@ -358,12 +359,12 @@ def main():
         return 0
     if not args.plan and not args.profile:
         p.error("specify --profile or --plan")
-    if not root.is_dir() or root in (Path.home(), Path("/")):
+    if not root.is_dir() or root == Path.home().resolve() or root.parent == root:
         raise Invalid("Choose a specific project directory.")
     if store == root or root in store.parents:
         raise Invalid("Keep the state directory outside the project.")
     path = args.plan or profile_path(store, root, args.profile)
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file() or linked(path) or (args.profile and linked(path.parent)):
         raise Invalid("Plan not found. Use list to see verified profiles.")
     spec = load(path)
     nodes = validate(spec)
@@ -372,6 +373,8 @@ def main():
     directory = store / (spec["id"] + "-" + key(str(root))[:12])
     if args.action == "lessons":
         path = directory / "state.json"
+        if linked(directory) or linked(path):
+            raise Invalid("The state directory and lock must not be links.")
         learned = load(path)["lessons"] if path.exists() else {}
         current = snapshot(root, spec, nodes)
         same = {
@@ -420,6 +423,7 @@ def main():
 
 
 if __name__ == "__main__":
+    utf8_streams()
     try:
         sys.exit(main())
     except (Invalid, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:

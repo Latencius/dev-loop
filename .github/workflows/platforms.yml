@@ -1,0 +1,39 @@
+name: Platform checks
+on:
+  push:
+    branches: [verify/windows-linux]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Linux isolation tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap libseccomp2
+      - name: Check scheduler, paths and locks
+        run: python -B -m unittest discover -v -s tests/unit
+      - name: Exercise the sandbox and CLI
+        if: success() || failure()
+        run: python -B tests/test_acceptance.py -v
+      - name: Run the repair and resume demo
+        if: success() || failure()
+        run: python -B examples/demo.py

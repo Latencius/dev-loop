@@ -1,4 +1,4 @@
-"""Black-box checks through the macOS launcher, with throwaway files only."""
+"""Black-box checks through the platform sandbox, with throwaway files only."""
 
 import json
 import os
@@ -44,11 +44,11 @@ class LocalChecks(unittest.TestCase):
 
     def source(self, name, body):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(body)
+        (self.root / name).write_text(body, encoding="utf-8")
 
     def invoke(self, *options, expected=0, action="run", custom=True):
         if custom and action != "list":
-            self.plan.write_text(json.dumps(self.spec, ensure_ascii=False))
+            self.plan.write_text(json.dumps(self.spec, ensure_ascii=False), encoding="utf-8")
         command = [
             sys.executable,
             "-B",
@@ -65,8 +65,8 @@ class LocalChecks(unittest.TestCase):
         res = subprocess.run(
             [*command, *options],
             capture_output=True,
-            text=True,
-            timeout=25,
+            encoding="utf-8",
+            timeout=90,
             env={**os.environ, "DUMMY_PRIVATE_ENV": "never-copy-this"},
         )
         self.assertEqual(res.returncode, expected, (res.stderr, res.stdout))
@@ -99,7 +99,7 @@ test('fourth',()=>a.equal(0,9));
         )
         view = self.invoke(expected=1)
         self.assertEqual(view["nodes"][0]["failures"], [2, 4])
-        self.assertNotIn("AssertionError", (Path(view["directory"]) / "last.json").read_text())
+        self.assertNotIn("AssertionError", (Path(view["directory"]) / "last.json").read_text(encoding="utf-8"))
 
     def test_skip_is_not_pass(self):
         self.source("calc.test.js", 'require("node:test").skip("later",()=>{})')
@@ -115,7 +115,7 @@ test('fourth',()=>a.equal(0,9));
             """const test=require("node:test"), fs=require("node:fs"), a=require("node:assert");
 test("isolation",()=>{
   a.equal(process.env.DUMMY_PRIVATE_ENV, undefined);
-  a.throws(()=>fs.writeFileSync("must-not-exist.txt","probe"),e=>["EPERM","EACCES"].includes(e.code));
+  a.throws(()=>fs.writeFileSync("must-not-exist.txt","probe"),e=>["EPERM","EACCES","EROFS"].includes(e.code));
   fs.writeFileSync(process.env.TMPDIR+"/temp","ok");
 });""",
         )

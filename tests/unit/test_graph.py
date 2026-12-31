@@ -127,7 +127,7 @@ class Graph(unittest.TestCase):
         self.assertEqual(self.check(reviewed=["a"])["recoveries"], [])
 
     def test_no_execution_without_sandbox(self):
-        with patch("checks.MAC", False), patch("checks.subprocess.Popen") as launch:
+        with patch("checks.sys.platform", "unsupported"), patch("checks.subprocess.Popen") as launch:
             result = execute(self.root, step("a"), 1)
             self.assertEqual(result["status"], "blocked")
             launch.assert_not_called()
@@ -279,7 +279,7 @@ class Graph(unittest.TestCase):
         self.edit("a.js", "sample_unique_secret")
         self.check()
         for f in self.store.iterdir():
-            self.assertNotIn("sample_unique_secret", f.read_text())
+            self.assertNotIn("sample_unique_secret", f.read_text(encoding="utf-8"))
 
 
 class Results(unittest.TestCase):

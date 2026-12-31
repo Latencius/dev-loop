@@ -9,6 +9,7 @@ import re
 import sys
 
 from checks import Invalid, digest, local, relative, runner
+from host import linked
 
 HERE = Path(__file__).resolve().parent
 ID = re.compile(r"[a-z][a-z0-9-]{0,47}")
@@ -45,7 +46,7 @@ def no_duplicates(items):
 
 
 def load(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=no_duplicates)
 
 
 def validate(plan):
@@ -147,7 +148,7 @@ def paths(root, names, omitted=()):
         if p.is_file():
             found[name] = p
             continue
-        if not p.is_dir() or p.is_symlink():
+        if not p.is_dir() or linked(p):
             raise Invalid("Invalid input type for " + name)
         count = 0
 
@@ -155,8 +156,8 @@ def paths(root, names, omitted=()):
             raise Invalid("Cannot read input " + name) from exc
 
         for folder, dirs, files in os.walk(p, onerror=walk_error):
-            dirs[:] = [d for d in dirs if d not in SKIP and not d.startswith(".")]
-            if any((Path(folder) / d).is_symlink() for d in dirs):
+            dirs[:] = [d for d in dirs if os.path.normcase(d) not in SKIP and not d.startswith(".")]
+            if any(linked(Path(folder) / d) for d in dirs):
                 raise Invalid("Linked directory inside " + name)
             for leaf in files:
                 if leaf.startswith(".") or leaf.endswith((".pyc", ".pyo")):
@@ -165,7 +166,7 @@ def paths(root, names, omitted=()):
                 rel = pp.relative_to(root).as_posix()
                 if rel in omitted:
                     continue
-                if pp.is_symlink() or not pp.is_file():
+                if linked(pp) or not pp.is_file():
                     raise Invalid("Check for symlinks or special files in the input directory.")
                 found[rel] = pp
                 count += 1

@@ -3,13 +3,13 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
-import shutil
-import signal
 import subprocess
 import sys
 import tempfile
+
+from host import SandboxError, linked, node_binary, run_posix
 
 # Run trusted tests only. The sandbox still permits local file reads.
 POLICY = """(version 1)
@@ -22,7 +22,7 @@ POLICY = """(version 1)
     (subpath (param "CODEX_AUTH")))
 """
 BOX = Path("/usr/bin/sandbox-exec")
-MAC = sys.platform == "darwin"
+WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])", re.I)
 
 
 class Invalid(ValueError):
@@ -34,15 +34,20 @@ def relative(value, dot=False):
         raise Invalid("Paths must be nonempty and have no surrounding whitespace.")
     p = Path(value)
     if (
-        p.is_absolute()
+        p.anchor
         or ".." in p.parts
         or (not dot and p == Path("."))
-        or value.startswith("-")
-        or "\\" in value
-        or any(ord(c) < 32 for c in value)
+        or (p.parts and p.parts[0].startswith("-"))
+        or any(c in '<>:"|?*\\' or ord(c) < 32 for c in value)
+        or any(
+            x.endswith((" ", ".")) or WINDOWS_DEVICE.fullmatch(x.split(".")[0].rstrip())
+            for x in p.parts
+        )
     ):
         raise Invalid("Use a relative path inside the project.")
-    if any(x.startswith(".") or x in ("node_modules", "__pycache__") for x in p.parts):
+    if any(
+        x.startswith(".") or os.path.normcase(x) in ("node_modules", "__pycache__") for x in p.parts
+    ):
         raise Invalid("Keep hidden files and installed dependencies out of the inputs.")
     return p
 
@@ -71,8 +76,8 @@ def runner(root, node):
             "import os,sys,unittest; sys.path.insert(0, os.getcwd()); "
             "unittest.main(module=None, argv=['unittest','discover','-s',sys.argv[1],'-p','test*.py'])"
         )
-        return [sys.executable, "-I", "-B", "-c", script, node["tests"][0]]
-    binary = shutil.which("node")
+        return [sys.executable, "-I", "-B", "-X", "utf8", "-c", script, node["tests"][0]]
+    binary = node_binary()
     if not binary:
         raise Invalid("Node.js was not found on PATH.")
     if node["kind"] == "node":
@@ -129,6 +134,7 @@ def parse_jest(data, node, code):
 
 
 def parse_text(kind, output, code, tests=()):
+    output = output.replace("\r\n", "\n")
     if kind == "node":
 
         def count(field):
@@ -139,8 +145,12 @@ def parse_text(kind, output, code, tests=()):
         skip = count("skipped") + count("todo") + count("cancelled")
         # Node creates a synthetic file-level pass even if the file declares zero tests.
         names = re.findall(r"(?m)^# Subtest: (.+)$", output)
-        bare = {Path(name).as_posix() for name in names}
-        if tests and (not names or any(Path(t).as_posix() in bare for t in tests)):
+        bare = {PurePosixPath(name.replace("\\", "/")).as_posix() for name in names}
+        selected = [PurePosixPath(t).as_posix() for t in tests]
+        if tests and (
+            not names
+            or any(name == test or name.endswith("/" + test) for name in bare for test in selected)
+        ):
             return outcome("blocked", "A test file did not report any test cases.")
         if "ERR_MODULE_NOT_FOUND" in output or "MODULE_NOT_FOUND" in output:
             return outcome("blocked", "Check the test dependencies.")
@@ -183,14 +193,10 @@ def parse_text(kind, output, code, tests=()):
     return outcome("passed", "All tests passed.", good)
 
 
-def execute(root, node, timeout, verbose=False):
-    cmd = runner(root, node)
-    wd = local(root, node.get("cwd", "."), dot=True)
-    if not MAC or not BOX.is_file():
-        return outcome("blocked", "Running tests requires sandbox-exec on macOS.")
-    with tempfile.TemporaryDirectory(prefix="dev-loop-") as temp:
-        scratch = Path(temp).resolve()
-        target = scratch / "result.json"
+def launch(root, wd, cmd, env, scratch, log, timeout):
+    if sys.platform == "darwin":
+        if not BOX.is_file():
+            raise SandboxError("macOS sandbox-exec")
         home = Path.home()
         codex_home = Path(os.environ.get("CODEX_HOME", home / ".codex")).expanduser().resolve()
         args = [
@@ -210,10 +216,32 @@ def execute(root, node, timeout, verbose=False):
             "-p",
             POLICY,
         ]
-        args += [str(target) if arg == "@result@" else arg for arg in cmd]
+        return run_posix(args + cmd, wd, env, log, timeout)
+    if sys.platform == "linux":
+        from linux_box import run
+
+        return run(cmd, wd, env, log, timeout, scratch)
+    if sys.platform == "win32":
+        from windows_box import run
+
+        return run(cmd, wd, env, log, timeout, scratch, root)
+    raise SandboxError("macOS / Linux / Windows")
+
+
+def execute(root, node, timeout, verbose=False):
+    cmd = runner(root, node)
+    wd = local(root, node.get("cwd", "."), dot=True)
+    with tempfile.TemporaryDirectory(prefix="dev-loop-") as temp:
+        scratch = Path(temp).resolve()
+        if root == scratch or root in scratch.parents:
+            return outcome("blocked", "Use a system temporary directory outside the project.")
+        target = scratch / "result.json"
+        cmd = [str(target) if arg == "@result@" else arg for arg in cmd]
         env = dict(
             PATH=os.environ.get("PATH", os.defpath),
             TMPDIR=str(scratch),
+            TMP=str(scratch),
+            TEMP=str(scratch),
             HOME=str(scratch),
             CI="true",
             NO_COLOR="1",
@@ -225,44 +253,28 @@ def execute(root, node, timeout, verbose=False):
             BROWSERSLIST_IGNORE_OLD_DATA="true",
         )
         with tempfile.TemporaryFile() as log:
-            proc = subprocess.Popen(
-                args,
-                cwd=wd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
             try:
-                proc.wait(timeout=timeout)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
-                if isinstance(error, KeyboardInterrupt):
-                    raise
+                code = launch(root, wd, cmd, env, scratch, log, timeout)
+            except subprocess.TimeoutExpired:
                 return outcome("blocked", "Test timed out.")
+            except SandboxError as exc:
+                return outcome("blocked", "Check the sandbox requirements: " + str(exc))
             log.seek(0)
             maximum = 4 * 1024 * 1024
             raw = log.read(maximum + 1)
             output = raw.decode("utf-8", "replace")
-        if verbose and proc.returncode:
+        if verbose and code:
             # Explicit local troubleshooting only. Nothing from stdout is placed in state.
             print(output[:3000], file=sys.stderr)
+        if code and output.startswith("bwrap:"):
+            return outcome("blocked", "Check bubblewrap, user namespaces and mount permissions.")
         if node["kind"] != "jest":
             if len(raw) > maximum:
                 return outcome("blocked", "Test output exceeded 4 MiB.")
-            return parse_text(node["kind"], output, proc.returncode, node["tests"])
+            return parse_text(node["kind"], output, code, node["tests"])
         try:
-            if (
-                not target.is_file()
-                or target.is_symlink()
-                or target.stat().st_size > 32 * 1024 * 1024
-            ):
+            if not target.is_file() or linked(target) or target.stat().st_size > 32 * 1024 * 1024:
                 raise ValueError
-            return parse_jest(json.loads(target.read_text()), node, proc.returncode)
+            return parse_jest(json.loads(target.read_text(encoding="utf-8-sig")), node, code)
         except (ValueError, OSError, TypeError, AttributeError, KeyError):
             return outcome("blocked", "No valid Jest report. Check configuration and dependencies.")
